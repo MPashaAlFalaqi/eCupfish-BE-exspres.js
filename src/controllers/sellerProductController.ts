@@ -4,15 +4,16 @@ import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AppError } from '../utils/appError';
 import { hapusFile } from '../middleware/upload';
-import { productInclude, resolveStatus as resolveStatusBase, toDto } from '../utils/product';
+import { productInclude, type ProductRow, resolveStatus as resolveStatusBase, toDto } from '../utils/product';
+import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
 const resolveStatus = (
   stock: number,
   auto: boolean,
   current: Parameters<typeof resolveStatusBase>[2],
-  _threshold?: number,
-  _strictThreshold?: boolean,
-) => resolveStatusBase(stock, auto, current);
+  threshold?: number,
+  strictThreshold?: boolean,
+) => resolveStatusBase(stock, auto, current, threshold, strictThreshold);
 
 const gradeEnum = z.enum(['CONTEST', 'PLAYER', 'PET']);
 const statusEnum = z.enum(['AVAILABLE', 'LOW_STOCK', 'SOLD_OUT', 'INACTIVE']);
@@ -38,13 +39,13 @@ const productBody = z.object({
 });
 
 // Mengambil produk hanya bila milik seller yang sedang login
-async function milikSaya(id: number, sellerId: number) {
+async function milikSaya(id: number, sellerId: number): Promise<ProductRow> {
   const p = await prisma.product.findFirst({
     where: { id, sellerId, deletedAt: null },
     include: productInclude,
   });
   if (!p) throw new AppError(404, 'Produk tidak ditemukan.');
-  return p;
+  return p as ProductRow;
 }
 
 export const listMine = async (req: Request, res: Response) => {
@@ -59,8 +60,8 @@ export const listMine = async (req: Request, res: Response) => {
     })
     .parse(req.query);
 
-  const base: Prisma.ProductWhereInput = { sellerId: req.user!.id, deletedAt: null };
-  const where: Prisma.ProductWhereInput = { ...base };
+  const base: any = { sellerId: req.user!.id, deletedAt: null };
+  const where: any = { ...base };
   if (q.q) where.name = { contains: q.q };
   if (q.category) where.category = { slug: q.category };
   if (q.grade) where.grade = q.grade;
@@ -153,14 +154,54 @@ export const updateProduct = async (req: Request, res: Response) => {
       },
     });
   }
+
+  await maybeNotifyLowStock(
+    prisma,
+    {
+      id: p.id,
+      sellerId: p.sellerId,
+      name: p.name,
+      stock,
+      lowStockThreshold: threshold,
+      status,
+    },
+    lama.status
+  );
+
   res.json({ data: toDto(p) });
 };
 
 export const deleteProduct = async (req: Request, res: Response) => {
   const id = idParam(req.params.id);
-  await milikSaya(id, req.user!.id);
-  await prisma.product.update({ where: { id }, data: { deletedAt: new Date(), listed: false } });
-  res.json({ message: 'Produk dihapus.' });
+  const p = await milikSaya(id, req.user!.id);
+
+  // Bersihkan berkas foto/media dari penyimpanan lokal
+  p.media.forEach((m: { url: string }) => hapusFile(m.url));
+
+  const [orderCount, auctionCount] = await Promise.all([
+    prisma.orderItem.count({ where: { productId: id } }),
+    prisma.auction.count({ where: { productId: id } }),
+  ]);
+
+  if (orderCount > 0 || auctionCount > 0) {
+    // Bila produk sudah memiliki riwayat order/lelang, lakukan soft-delete agar data transaksi tidak corrupt
+    await prisma.product.update({
+      where: { id },
+      data: { deletedAt: new Date(), listed: false, status: 'INACTIVE' },
+    });
+    return res.json({ message: 'Produk dinonaktifkan karena memiliki riwayat transaksi.' });
+  }
+
+  // Hapus relasi terkait sebelum menghapus produk secara permanen dari database
+  await prisma.review.deleteMany({ where: { productId: id } });
+  await prisma.cartItem.deleteMany({ where: { productId: id } });
+  await prisma.stockLog.deleteMany({ where: { productId: id } });
+  await prisma.productMedia.deleteMany({ where: { productId: id } });
+
+  // Hapus baris produk secara permanen (hard delete) dari tabel MySQL
+  await prisma.product.delete({ where: { id } });
+
+  res.json({ message: 'Produk berhasil dihapus permanen dari database.' });
 };
 
 export const setAvailability = async (req: Request, res: Response) => {
@@ -183,7 +224,7 @@ export const setAvailability = async (req: Request, res: Response) => {
   const strict = b.strictThreshold ?? lama.strictThreshold;
   const status = resolveStatus(stock, auto, b.status ?? lama.status, threshold, strict);
 
-  const p = await prisma.$transaction(async (tx) => {
+  const p = await prisma.$transaction(async (tx: any) => {
     const baru = await tx.product.update({
       where: { id },
       data: {
@@ -207,6 +248,18 @@ export const setAvailability = async (req: Request, res: Response) => {
         byUserId: req.user!.id,
       },
     });
+    await maybeNotifyLowStock(
+      tx,
+      {
+        id: baru.id,
+        sellerId: baru.sellerId,
+        name: baru.name,
+        stock,
+        lowStockThreshold: threshold,
+        status,
+      },
+      lama.status
+    );
     return baru;
   });
   res.json({ data: toDto(p) });
@@ -234,11 +287,11 @@ export const uploadMedia = async (req: Request, res: Response) => {
     if (p.media.length + files.length > 6) {
       throw new AppError(400, 'Maksimal 6 foto atau video per produk.');
     }
-    const adaSampul = p.media.some((m) => m.isCover);
+    const adaSampul = p.media.some((m: { isCover: boolean }) => m.isCover);
     await prisma.productMedia.createMany({
-      data: files.map((f, i): Prisma.ProductMediaCreateManyInput => ({
+      data: files.map((f, i) => ({
         productId: id,
-        type: f.mimetype.startsWith('video/') ? 'VIDEO' : 'PHOTO',
+        type: (f.mimetype.startsWith('video/') ? 'VIDEO' : 'PHOTO') as 'VIDEO' | 'PHOTO',
         url: `/uploads/products/${f.filename}`,
         isCover: !adaSampul && i === 0 && f.mimetype.startsWith('image/'),
         sortOrder: p.media.length + i,

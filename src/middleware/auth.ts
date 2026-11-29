@@ -14,13 +14,33 @@ declare global {
 
 export function authenticate(req: Request, _res: Response, next: NextFunction) {
   const header = req.header('Authorization');
-  const token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+  let token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token && typeof req.query.token === 'string') {
+    token = req.query.token;
+  }
   if (!token) throw new AppError(401, 'Silakan login terlebih dahulu.');
   try {
     const payload = jwt.verify(token, env.jwtSecret) as { id: number; role: Role };
     req.user = { id: payload.id, role: payload.role };
   } catch {
     throw new AppError(401, 'Sesi berakhir atau token tidak valid.');
+  }
+  next();
+}
+
+export function optionalAuthenticate(req: Request, _res: Response, next: NextFunction) {
+  const header = req.header('Authorization');
+  let token = header?.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token && typeof req.query.token === 'string') {
+    token = req.query.token;
+  }
+  if (token) {
+    try {
+      const payload = jwt.verify(token, env.jwtSecret) as { id: number; role: Role };
+      req.user = { id: payload.id, role: payload.role };
+    } catch {
+      // Abaikan jika token tidak valid pada rute opsional
+    }
   }
   next();
 }

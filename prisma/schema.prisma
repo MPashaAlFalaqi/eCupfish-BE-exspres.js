@@ -8,8 +8,7 @@ datasource db {
 }
 
 enum Role {
-  SUPERADMIN
-  ADMIN // pembudidaya (seller)
+  ADMIN // pembudidaya (seller / pemilik toko)
   BUYER // pembeli
 }
 
@@ -89,6 +88,14 @@ enum PayoutStatus {
   REFUNDED
 }
 
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
 
 
 model User {
@@ -132,6 +139,8 @@ model User {
   sellerReviews       Review[]        @relation("SellerReviews")
   payouts             SellerPayout[]
   notifications       Notification[]
+  loginActivities     LoginActivity[]
+  passwordResetTokens PasswordResetToken[]
 }
 
 model SellerProfile {
@@ -159,6 +168,19 @@ model RefreshToken {
   tokenHash String    @unique
   expiresAt DateTime
   revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  codeHash  String
+  expiresAt DateTime
+  usedAt    DateTime?
+  attempts  Int       @default(0)
   createdAt DateTime  @default(now())
 
   @@index([userId])
@@ -343,6 +365,7 @@ model Order {
   payout          SellerPayout?
 
   items    OrderItem[]
+  payments Payment[]
   shipment Shipment?
   claims  WarrantyClaim[]
   reviews Review[]
@@ -362,6 +385,25 @@ model OrderItem {
   quantity     Int
   unitPrice    Int
   subtotal     Int
+}
+
+model Payment {
+  id                Int           @id @default(autoincrement())
+  orderId           Int
+  order             Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  midtransOrderId   String        @unique
+  grossAmount       Int
+  paymentType       String?
+  transactionStatus String        @default("pending")
+  status            PaymentStatus @default(PENDING)
+  snapToken         String?
+  redirectUrl       String?       @db.Text
+  paidAt            DateTime?
+  rawNotification   Json?
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+
+  @@index([orderId, status])
 }
 
 model Shipment {
@@ -507,6 +549,29 @@ model SellerPayout {
   createdAt   DateTime     @default(now())
 
   @@index([sellerId, status])
+}
+
+enum LoginEvent {
+  LOGIN_SUCCESS
+  LOGIN_FAILED
+  LOGOUT
+}
+
+model LoginActivity {
+  id             Int        @id @default(autoincrement())
+  userId         Int?
+  user           User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  emailAttempted String
+  role           Role?
+  event          LoginEvent
+  ip             String?
+  userAgent      String?    @db.Text
+  reason         String?
+  createdAt      DateTime   @default(now())
+
+  @@index([event, createdAt])
+  @@index([emailAttempted])
+  @@index([userId, createdAt])
 }
 
 model Notification {

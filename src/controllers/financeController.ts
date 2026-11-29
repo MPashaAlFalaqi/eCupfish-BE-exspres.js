@@ -29,13 +29,12 @@ export const getSellerPayouts = async (req: Request, res: Response) => {
 
   const summary = payouts.reduce(
     (acc, p) => {
-      if (p.status === 'RELEASED') acc.released += p.netAmount;
+      if (p.status === 'RELEASED' && !p.paidOutAt) acc.released += p.netAmount;
+      if (p.status === 'RELEASED' && p.paidOutAt) acc.disbursed += p.netAmount;
       if (p.status === 'IN_ESCROW') acc.inEscrow += p.netAmount;
-      acc.platformFee += p.platformFee;
-      acc.gatewayFee += p.gatewayFee;
       return acc;
     },
-    { released: 0, inEscrow: 0, platformFee: 0, gatewayFee: 0 }
+    { released: 0, disbursed: 0, inEscrow: 0, platformFee: 0, gatewayFee: 0 }
   );
 
   res.json({ data: payouts, summary, bankAccounts });
@@ -83,28 +82,50 @@ export const getSellerReport = async (req: Request, res: Response) => {
   if (from) createdAtFilter.gte = new Date(from);
   if (to) createdAtFilter.lte = new Date(`${to}T23:59:59.999Z`);
 
-  const orders = await prisma.order.findMany({
-    where: {
-      sellerId,
-      status: { in: ['PAID', 'PACKING', 'SHIPPED', 'COMPLETED'] },
-      ...(from || to ? { createdAt: createdAtFilter } : {}),
-    },
-    orderBy: { createdAt: 'asc' },
-    include: {
-      items: {
-        include: {
-          product: { select: { category: { select: { name: true } } } },
-        },
+  const [orders, approvedClaims] = await Promise.all([
+    prisma.order.findMany({
+      where: {
+        sellerId,
+        status: { in: ['PAID', 'PACKING', 'SHIPPED', 'COMPLETED'] },
+        ...(from || to ? { createdAt: createdAtFilter } : {}),
       },
-      payout: true,
-    },
-  });
+      orderBy: { createdAt: 'asc' },
+      include: {
+        items: {
+          include: {
+            product: { select: { category: { select: { name: true } } } },
+          },
+        },
+        payout: true,
+      },
+    }),
+    prisma.warrantyClaim.findMany({
+      where: {
+        sellerId,
+        status: 'APPROVED',
+        ...(from || to ? { createdAt: createdAtFilter } : {}),
+      },
+      orderBy: { createdAt: 'asc' },
+      select: {
+        id: true,
+        claimCode: true,
+        approvedAmount: true,
+        claimValue: true,
+        resolutionType: true,
+        createdAt: true,
+      },
+    }),
+  ]);
 
   const grossRevenue = orders.reduce((n, o) => n + o.subtotal, 0);
-  const netRevenue = orders.reduce(
-    (n, o) => n + (o.payout?.netAmount ?? o.subtotal),
+  const platformFees = 0;
+  const gatewayFees = 0;
+  const refundExpenses = approvedClaims.reduce(
+    (n, c) => n + (c.approvedAmount ?? c.claimValue ?? 0),
     0
   );
+  const totalExpenses = refundExpenses;
+  const netRevenue = Math.max(0, grossRevenue - refundExpenses);
   const totalOrders = orders.length;
   const totalFishSold = orders.reduce(
     (n, o) => n + o.items.reduce((m, i) => m + i.quantity, 0),
@@ -134,11 +155,16 @@ export const getSellerReport = async (req: Request, res: Response) => {
     data: {
       grossRevenue,
       netRevenue,
+      platformFees,
+      gatewayFees,
+      refundExpenses,
+      totalExpenses,
       totalOrders,
       totalFishSold,
       bySource,
       byCategory: Object.entries(byCategoryMap).sort((a, b) => b[1] - a[1]),
       orders,
+      approvedClaims,
     },
   });
 };

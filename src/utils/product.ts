@@ -3,7 +3,7 @@ import { Prisma, ProductStatus } from '@prisma/client';
 export const productInclude = {
   category: true,
   media: { orderBy: [{ isCover: 'desc' }, { sortOrder: 'asc' }, { id: 'asc' }] },
-  seller: { select: { id: true, sellerProfile: { select: { businessName: true } } } },
+  seller: { select: { id: true, name: true, sellerProfile: { select: { businessName: true } } } },
 } satisfies Prisma.ProductInclude;
 
 export type ProductRow = Prisma.ProductGetPayload<{ include: typeof productInclude }>;
@@ -46,7 +46,10 @@ export const toDto = (p: ProductRow) => ({
   notes: p.notes,
   ratingAvg: p.ratingAvg,
   reviewCount: p.reviewCount,
-  seller: { id: p.seller.id, name: p.seller.sellerProfile?.businessName ?? null },
+  seller: {
+    id: p.seller.id,
+    name: p.seller.sellerProfile?.businessName?.trim() || p.seller.name || 'eCupFish Betta Farm',
+  },
   media: p.media.map((m) => ({ id: m.id, type: m.type, url: m.url, isCover: m.isCover })),
   createdAt: p.createdAt,
 });

@@ -111,18 +111,71 @@ export const addBankAccount = async (req: Request, res: Response) => {
   res.status(201).json({ data: account });
 };
 
-export const deleteBankAccount = async (req: Request, res: Response) => {
+export const updateBankAccount = async (req: Request, res: Response) => {
   const id = z.coerce.number().int().positive().parse(req.params.id);
-  const user = await prisma.user.findUnique({
-    where: { id: req.user!.id },
-    select: { bankAccounts: { where: { id }, select: { id: true } } },
+  const b = z
+    .object({
+      bankName: z.string().trim().min(2).optional(),
+      accountNumber: z.string().trim().min(5).max(30).optional(),
+      accountHolder: z.string().trim().min(2).optional(),
+      isPrimary: z.boolean().optional(),
+    })
+    .parse(req.body);
+
+  const existing = await prisma.bankAccount.findFirst({
+    where: { id, sellerId: req.user!.id },
   });
-  if (!user?.bankAccounts.length) {
+  if (!existing) {
     throw new AppError(404, 'Rekening tidak ditemukan.');
   }
-  await prisma.user.update({
-    where: { id: req.user!.id },
-    data: { bankAccounts: { deleteMany: { id } } },
+
+  const updated = await prisma.$transaction(async (tx) => {
+    if (b.isPrimary === true) {
+      await tx.bankAccount.updateMany({
+        where: { sellerId: req.user!.id, id: { not: id } },
+        data: { isPrimary: false },
+      });
+    }
+
+    return tx.bankAccount.update({
+      where: { id },
+      data: {
+        ...(b.bankName !== undefined ? { bankName: b.bankName } : {}),
+        ...(b.accountNumber !== undefined ? { accountNumber: b.accountNumber } : {}),
+        ...(b.accountHolder !== undefined ? { accountHolder: b.accountHolder } : {}),
+        ...(b.isPrimary !== undefined ? { isPrimary: b.isPrimary } : {}),
+      },
+    });
   });
+
+  res.json({ data: updated, message: 'Rekening berhasil diperbarui.' });
+};
+
+export const deleteBankAccount = async (req: Request, res: Response) => {
+  const id = z.coerce.number().int().positive().parse(req.params.id);
+  const existing = await prisma.bankAccount.findFirst({
+    where: { id, sellerId: req.user!.id },
+  });
+  if (!existing) {
+    throw new AppError(404, 'Rekening tidak ditemukan.');
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.bankAccount.delete({ where: { id } });
+
+    if (existing.isPrimary) {
+      const nextPrimary = await tx.bankAccount.findFirst({
+        where: { sellerId: req.user!.id },
+        orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
+      });
+      if (nextPrimary) {
+        await tx.bankAccount.update({
+          where: { id: nextPrimary.id },
+          data: { isPrimary: true },
+        });
+      }
+    }
+  });
+
   res.json({ message: 'Rekening dihapus.' });
 };

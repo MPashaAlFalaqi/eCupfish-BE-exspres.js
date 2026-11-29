@@ -27,7 +27,7 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
     if ((err as { name?: string })?.name === 'MulterError') {
     const kode = (err as { code?: string }).code;
     const pesan =
-      kode === 'LIMIT_FILE_SIZE' ? 'Ukuran berkas maksimal 20 MB.' : 'Berkas tidak dapat diunggah.';
+      kode === 'LIMIT_FILE_SIZE' ? 'Ukuran berkas melebihi batas maksimal 100 MB.' : 'Berkas tidak dapat diunggah.';
     res.status(400).json({ message: pesan });
     return;
   }
