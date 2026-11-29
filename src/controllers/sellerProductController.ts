@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AppError } from '../utils/appError';
-import { hapusFile } from '../middleware/upload';
+import { hapusFile, simpanFile } from '../middleware/upload';
 import { productInclude, type ProductRow, resolveStatus as resolveStatusBase, toDto } from '../utils/product';
 import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
@@ -279,6 +279,7 @@ export const listStockLogs = async (req: Request, res: Response) => {
 export const uploadMedia = async (req: Request, res: Response) => {
   const id = idParam(req.params.id);
   const files = (req.files as Express.Multer.File[] | undefined) ?? [];
+  const uploadedUrls: string[] = [];
   try {
     const p = await milikSaya(id, req.user!.id);
     if (files.length === 0) {
@@ -287,18 +288,21 @@ export const uploadMedia = async (req: Request, res: Response) => {
     if (p.media.length + files.length > 6) {
       throw new AppError(400, 'Maksimal 6 foto atau video per produk.');
     }
+    const urls = await Promise.all(files.map((f) => simpanFile(f, 'products')));
+    uploadedUrls.push(...urls);
     const adaSampul = p.media.some((m: { isCover: boolean }) => m.isCover);
     await prisma.productMedia.createMany({
       data: files.map((f, i) => ({
         productId: id,
         type: (f.mimetype.startsWith('video/') ? 'VIDEO' : 'PHOTO') as 'VIDEO' | 'PHOTO',
-        url: `/uploads/products/${f.filename}`,
+        url: urls[i],
         isCover: !adaSampul && i === 0 && f.mimetype.startsWith('image/'),
         sortOrder: p.media.length + i,
       })),
     });
   } catch (err) {
-    // Bersihkan berkas yang sudah terlanjur tersimpan di disk
+    // Bersihkan berkas yang sudah terlanjur tersimpan di cloud atau disk
+    uploadedUrls.forEach((u) => hapusFile(u));
     files.forEach((f) => hapusFile(`/uploads/products/${f.filename}`));
     throw err;
   }

@@ -4,6 +4,11 @@ import path from 'path';
 import multer from 'multer';
 import { NextFunction, Request, Response } from 'express';
 import { AppError } from '../utils/appError';
+import {
+  deleteFromCloudinary,
+  isCloudinaryEnabled,
+  uploadToCloudinary,
+} from '../config/cloudinary';
 
 export const UPLOAD_ROOT = process.env.VERCEL
   ? path.join('/tmp', 'uploads')
@@ -109,8 +114,27 @@ export const handleUploadScanAi = (req: Request, res: Response, next: NextFuncti
   });
 };
 
-// url berbentuk /uploads/products/nama.jpg
+/**
+ * Menyimpan berkas hasil upload ke Cloudinary (jika aktif) atau mengembalikan path /uploads lokal.
+ */
+export async function simpanFile(
+  file: Express.Multer.File,
+  folder: 'products' | 'claims' | 'avatars' = 'products'
+): Promise<string> {
+  if (isCloudinaryEnabled) {
+    return uploadToCloudinary(file.path, folder);
+  }
+  return `/uploads/products/${file.filename}`;
+}
+
+// url berbentuk /uploads/products/nama.jpg atau https://res.cloudinary.com/...
 export function hapusFile(url: string) {
+  if (!url) return;
+  if (/^https?:\/\/res\.cloudinary\.com\//i.test(url)) {
+    void deleteFromCloudinary(url);
+    return;
+  }
+  if (/^https?:\/\//i.test(url)) return;
   const cleanRel = url.replace(/^\/+uploads\/?/i, '');
   const lokasi = path.join(UPLOAD_ROOT, cleanRel);
   if (!lokasi.startsWith(UPLOAD_ROOT)) return;

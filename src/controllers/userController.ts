@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AppError } from '../utils/appError';
 import { normalizePhone } from '../utils/normalize';
+import { hapusFile, simpanFile } from '../middleware/upload';
 import { passwordSchema, publicUser } from './authController';
 
 export const getMe = async (req: Request, res: Response) => {
@@ -98,13 +99,27 @@ export const uploadMyPhoto = async (req: Request, res: Response) => {
   if (!req.file) {
     throw new AppError(400, 'File foto profil wajib diunggah (JPG, PNG, atau WEBP).');
   }
-  const photoUrl = `/uploads/products/${req.file.filename}`;
-  const user = await prisma.user.update({
+  const prev = await prisma.user.findUnique({
     where: { id: req.user!.id },
-    data: { photoUrl },
-    include: { sellerProfile: true },
+    select: { photoUrl: true },
   });
-  res.json({ user: { ...publicUser(user), sellerProfile: user.sellerProfile } });
+  let photoUrl: string | undefined;
+  try {
+    photoUrl = await simpanFile(req.file, 'avatars');
+    const user = await prisma.user.update({
+      where: { id: req.user!.id },
+      data: { photoUrl },
+      include: { sellerProfile: true },
+    });
+    if (prev?.photoUrl && prev.photoUrl !== photoUrl) {
+      hapusFile(prev.photoUrl);
+    }
+    res.json({ user: { ...publicUser(user), sellerProfile: user.sellerProfile } });
+  } catch (err) {
+    if (photoUrl) hapusFile(photoUrl);
+    hapusFile(`/uploads/products/${req.file.filename}`);
+    throw err;
+  }
 };
 
 export const changePassword = async (req: Request, res: Response) => {

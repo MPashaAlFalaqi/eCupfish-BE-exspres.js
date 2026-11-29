@@ -28,6 +28,10 @@ const envSchema = z.object({
   SMTP_PASS: z.string().trim().default(''),
   MAIL_FROM: z.string().trim().default(''),
   GOOGLE_CLIENT_ID: z.string().trim().default(''),
+  CLOUDINARY_URL: z.string().trim().optional().default(''),
+  CLOUDINARY_CLOUD_NAME: z.string().trim().optional().default(''),
+  CLOUDINARY_API_KEY: z.string().trim().optional().default(''),
+  CLOUDINARY_API_SECRET: z.string().trim().optional().default(''),
 });
 
 const parsed = envSchema.parse(process.env);
@@ -55,4 +59,8 @@ export const env = {
   smtpPass: parsed.SMTP_PASS,
   mailFrom: parsed.MAIL_FROM,
   googleClientId: parsed.GOOGLE_CLIENT_ID,
+  cloudinaryUrl: parsed.CLOUDINARY_URL,
+  cloudinaryCloudName: parsed.CLOUDINARY_CLOUD_NAME,
+  cloudinaryApiKey: parsed.CLOUDINARY_API_KEY,
+  cloudinaryApiSecret: parsed.CLOUDINARY_API_SECRET,
 };
