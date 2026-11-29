@@ -36,5 +36,12 @@ jobs:
         run: npm run build
 
       - name: Trigger Production Deploy Hook (CD)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.DEPLOY_HOOK_URL != ''
-        run: curl -fsSL -X POST "${{ secrets.DEPLOY_HOOK_URL }}"
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          DEPLOY_HOOK_URL: ${{ secrets.DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$DEPLOY_HOOK_URL" ]; then
+            curl -fsSL -X POST "$DEPLOY_HOOK_URL"
+          else
+            echo "DEPLOY_HOOK_URL belum diatur, lewati trigger CD."
+          fi
