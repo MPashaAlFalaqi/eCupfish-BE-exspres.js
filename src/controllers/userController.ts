@@ -25,8 +25,10 @@ export const updateMe = async (req: Request, res: Response) => {
         .min(3)
         .max(30)
         .regex(/^[a-zA-Z0-9_.]+$/, 'Username hanya boleh huruf, angka, titik, dan garis bawah.')
-        .optional(),
-      phoneNumber: z.string().trim().min(8).max(20).optional(),
+        .optional()
+        .or(z.literal('')),
+      phoneNumber: z.string().trim().min(8).max(20).optional().or(z.literal('')),
+      photoUrl: z.string().trim().optional(),
       sellerProfile: z
         .object({
           businessName: z.string().trim().min(2).optional(),
@@ -45,13 +47,24 @@ export const updateMe = async (req: Request, res: Response) => {
     })
     .parse(req.body);
 
-  const { sellerProfile, ...userData } = body;
+  const { sellerProfile, ...rawUserData } = body;
+  const userData: Record<string, any> = {};
+  if (rawUserData.name !== undefined) userData.name = rawUserData.name;
+  if (rawUserData.username !== undefined) {
+    userData.username = rawUserData.username === '' ? null : rawUserData.username;
+  }
+  if (rawUserData.phoneNumber !== undefined) {
+    userData.phoneNumber =
+      rawUserData.phoneNumber === '' ? null : normalizePhone(rawUserData.phoneNumber);
+  }
+  if (rawUserData.photoUrl !== undefined) {
+    userData.photoUrl = rawUserData.photoUrl || null;
+  }
 
   const user = await prisma.user.update({
     where: { id: req.user!.id },
     data: {
       ...userData,
-      phoneNumber: userData.phoneNumber ? normalizePhone(userData.phoneNumber) : undefined,
       ...(sellerProfile
         ? {
             sellerProfile: {
@@ -78,6 +91,19 @@ export const updateMe = async (req: Request, res: Response) => {
     include: { sellerProfile: true },
   });
 
+  res.json({ user: { ...publicUser(user), sellerProfile: user.sellerProfile } });
+};
+
+export const uploadMyPhoto = async (req: Request, res: Response) => {
+  if (!req.file) {
+    throw new AppError(400, 'File foto profil wajib diunggah (JPG, PNG, atau WEBP).');
+  }
+  const photoUrl = `/uploads/products/${req.file.filename}`;
+  const user = await prisma.user.update({
+    where: { id: req.user!.id },
+    data: { photoUrl },
+    include: { sellerProfile: true },
+  });
   res.json({ user: { ...publicUser(user), sellerProfile: user.sellerProfile } });
 };
 
@@ -122,13 +148,19 @@ export const addAddress = async (req: Request, res: Response) => {
       label: z.string().trim().min(1).default('Rumah'),
       recipientName: z.string().trim().min(2),
       phoneNumber: z.string().trim().min(8).max(20),
-      addressLine: z.string().trim().min(5),
-      city: z.string().trim().min(2),
-      province: z.string().trim().optional(),
-      postalCode: z.string().trim().min(4).max(10),
-      isDefault: z.boolean().optional(),
+      fullAddress: z.string().trim().min(5).optional(),
+      addressLine: z.string().trim().min(5).optional(),
+      city: z.string().trim().optional().default('-'),
+      province: z.string().trim().optional().default('-'),
+      postalCode: z.string().trim().optional().default('-'),
+      isDefault: z.boolean().optional().default(true),
     })
     .parse(req.body);
+
+  const finalAddress = (body.fullAddress || body.addressLine || '').trim();
+  if (finalAddress.length < 5) {
+    throw new AppError(400, 'Alamat lengkap pengiriman minimal 5 karakter.');
+  }
 
   if (body.isDefault) {
     await db.userAddress.updateMany({
@@ -139,8 +171,14 @@ export const addAddress = async (req: Request, res: Response) => {
 
   const created = await db.userAddress.create({
     data: {
-      ...body,
+      label: body.label,
+      recipientName: body.recipientName,
       phoneNumber: normalizePhone(body.phoneNumber),
+      fullAddress: finalAddress,
+      city: body.city || '-',
+      province: body.province || '-',
+      postalCode: body.postalCode || '-',
+      isDefault: body.isDefault,
       userId: req.user!.id,
     },
   });

@@ -1,6 +1,8 @@
 import prisma from '../config/prisma';
 import { resolveStatus } from '../utils/product';
 import { getIO } from './socket';
+import { triggerAuctionEnded } from './pusher';
+import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
 export function startAuctionWorker() {
   setInterval(async () => {
@@ -31,17 +33,17 @@ export function startAuctionWorker() {
       });
 
       for (const a of expired) {
-        await prisma.$transaction(async (tx) => {
+        const createdOrderId = await prisma.$transaction(async (tx) => {
           // Pastikan belum diproses oleh siklus sebelumnya
           const fresh = await tx.auction.findUnique({ where: { id: a.id } });
-          if (!fresh || fresh.status !== 'LIVE') return;
+          if (!fresh || fresh.status !== 'LIVE') return null;
 
           if (!a.winnerId || !a.winner) {
             await tx.auction.update({
               where: { id: a.id },
               data: { status: 'ENDED' },
             });
-            return;
+            return null;
           }
 
           const alamat = a.winner.addresses[0];
@@ -95,6 +97,19 @@ export function startAuctionWorker() {
             data: { stock: newStock, status: nextSt },
           });
 
+          await maybeNotifyLowStock(
+            tx,
+            {
+              id: a.productId,
+              sellerId: a.sellerId,
+              name: a.product.name,
+              stock: newStock,
+              lowStockThreshold: a.product.lowStockThreshold,
+              status: nextSt,
+            },
+            a.product.status
+          );
+
           await tx.auction.update({
             where: { id: a.id },
             data: {
@@ -122,12 +137,23 @@ export function startAuctionWorker() {
               },
             ],
           });
+
+          return order.id;
         });
 
         io?.to(`auction:${a.id}`).emit('auction:ended', {
           auctionId: a.id,
           winnerId: a.winnerId,
           finalPrice: a.currentPrice,
+          ...(createdOrderId ? { orderId: createdOrderId } : {}),
+        });
+
+        triggerAuctionEnded(a.id, {
+          auctionId: a.id,
+          winnerId: a.winnerId,
+          winner: a.winner,
+          finalPrice: a.currentPrice,
+          ...(createdOrderId ? { orderId: createdOrderId } : {}),
         });
       }
     } catch (err) {

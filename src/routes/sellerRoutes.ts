@@ -11,6 +11,7 @@ router.use(authenticate, requireRole('ADMIN'));
 router.get('/settings', settings.getSellerSettings);
 router.put('/settings', settings.updateSellerProfile);
 router.post('/bank-accounts', settings.addBankAccount);
+router.put('/bank-accounts/:id', settings.updateBankAccount);
 router.delete('/bank-accounts/:id', settings.deleteBankAccount);
 router.post('/products/ai-classify', uploadProduk.single('image'), classifyBettaImage);
 router.get('/products', c.listMine);

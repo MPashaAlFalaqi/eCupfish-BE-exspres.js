@@ -1,33 +1,73 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '../config/prisma';
+import { getIO } from '../realtime/socket';
 import { AppError } from '../utils/appError';
+import { notifySellerIfEnabled } from '../utils/sellerNotification';
 
 export const createClaim = async (req: Request, res: Response) => {
   const b = z
     .object({
-      orderId: z.coerce.number().int().positive(),
+      orderId: z.coerce.number().int().positive().optional(),
+      orderCode: z.string().trim().optional(),
       affectedQty: z.coerce.number().int().positive().default(1),
       reason: z.string().trim().min(3),
+      videoUrl: z.string().trim().optional(),
     })
     .parse(req.body);
 
   const file = req.file;
-  if (!file) {
-    throw new AppError(400, 'Video unboxing tanpa jeda wajib diunggah.');
+  let videoUrl = b.videoUrl;
+  if (file) {
+    videoUrl = `/uploads/products/${file.filename}`;
+  }
+  if (!videoUrl) {
+    throw new AppError(400, 'Video unboxing wajib dilampirkan atau format video tidak didukung.');
+  }
+
+  let orderWhere: any = { buyerId: req.user!.id };
+  if (b.orderId) {
+    orderWhere.id = b.orderId;
+  } else if (b.orderCode) {
+    orderWhere.orderCode = b.orderCode;
+  } else {
+    throw new AppError(400, 'orderId atau orderCode wajib disertakan.');
   }
 
   const order = await prisma.order.findFirst({
-    where: { id: b.orderId, buyerId: req.user!.id },
+    where: orderWhere,
     include: { items: true },
   });
   if (!order) throw new AppError(404, 'Pesanan tidak ditemukan.');
-  if (!['SHIPPED', 'COMPLETED'].includes(order.status)) {
-    throw new AppError(400, 'Klaim hanya dapat diajukan setelah pesanan dikirim.');
+  if (!['SHIPPED', 'COMPLETED', 'PAID', 'PACKING'].includes(order.status)) {
+    throw new AppError(400, 'Klaim hanya dapat diajukan setelah pesanan dibayar / dikirim.');
   }
 
   const unitPrice = order.items[0]?.unitPrice ?? order.subtotal;
   const claimValue = Math.min(order.subtotal, unitPrice * b.affectedQty);
+
+  const existingPending = await prisma.warrantyClaim.findFirst({
+    where: { orderId: order.id, status: 'PENDING' },
+  });
+
+  if (existingPending) {
+    const updated = await prisma.warrantyClaim.update({
+      where: { id: existingPending.id },
+      data: {
+        reason: b.reason,
+        videoUrl: videoUrl!,
+        affectedQty: b.affectedQty,
+        claimValue,
+      },
+    });
+
+    getIO()?.emit('claim:updated', { id: updated.id, videoUrl: updated.videoUrl });
+
+    return res.json({
+      data: updated,
+      message: 'Klaim garansi berhasil diperbarui dengan video unboxing baru.',
+    });
+  }
 
   const claim = await prisma.$transaction(async (tx) => {
     const created = await tx.warrantyClaim.create({
@@ -38,35 +78,54 @@ export const createClaim = async (req: Request, res: Response) => {
         sellerId: order.sellerId,
         affectedQty: b.affectedQty,
         reason: b.reason,
-        videoUrl: `/uploads/products/${file.filename}`,
+        videoUrl: videoUrl!,
         claimValue,
         deadlineAt: new Date(Date.now() + 24 * 3600 * 1000),
       },
     });
 
-    await tx.notification.create({
-    data: {
-      userId: order.sellerId,
+    await notifySellerIfEnabled(tx, order.sellerId, 'notifyClaim', {
       category: 'CLAIM',
       title: `Klaim Garansi Baru (${created.claimCode})`,
       body: `Alasan: ${b.reason}. Tanggapi dalam 24 jam.`,
       href: `/klaim/${created.id}`,
-    },
+    });
+
+    return created;
   });
 
-  return created;
-});
+  getIO()?.emit('claim:updated', { id: claim.id, videoUrl: claim.videoUrl });
+
   res.status(201).json({ data: claim });
 };
 
 export const listSellerClaims = async (req: Request, res: Response) => {
+  const isAdmin = req.user!.role === 'ADMIN';
   const rows = await prisma.warrantyClaim.findMany({
-    where: { sellerId: req.user!.id },
+    where: isAdmin ? undefined : { sellerId: req.user!.id },
     orderBy: { createdAt: 'desc' },
     include: {
-      buyer: { select: { id: true, name: true } },
+      buyer: { select: { id: true, name: true, phoneNumber: true } },
       order: {
         select: {
+          id: true,
+          orderCode: true,
+          items: { select: { productName: true, quantity: true, unitPrice: true } },
+        },
+      },
+    },
+  });
+  res.json({ data: rows });
+};
+
+export const listBuyerClaims = async (req: Request, res: Response) => {
+  const rows = await prisma.warrantyClaim.findMany({
+    where: { buyerId: req.user!.id },
+    orderBy: { createdAt: 'desc' },
+    include: {
+      order: {
+        select: {
+          id: true,
           orderCode: true,
           items: { select: { productName: true, quantity: true } },
         },
@@ -78,13 +137,16 @@ export const listSellerClaims = async (req: Request, res: Response) => {
 
 export const getClaimDetail = async (req: Request, res: Response) => {
   const id = z.coerce.number().int().positive().parse(req.params.id);
+  const isAdmin = req.user!.role === 'ADMIN';
   const claim = await prisma.warrantyClaim.findFirst({
-    where: {
-      id,
-      OR: [{ sellerId: req.user!.id }, { buyerId: req.user!.id }],
-    },
+    where: isAdmin
+      ? { id }
+      : {
+        id,
+        OR: [{ sellerId: req.user!.id }, { buyerId: req.user!.id }],
+      },
     include: {
-      buyer: { select: { id: true, name: true, phoneNumber: true } },
+      buyer: { select: { id: true, name: true, phoneNumber: true, email: true } },
       order: { include: { items: true, shipment: true } },
     },
   });
@@ -103,8 +165,9 @@ export const resolveClaim = async (req: Request, res: Response) => {
     })
     .parse(req.body);
 
+  const isAdmin = req.user!.role === 'ADMIN';
   const claim = await prisma.warrantyClaim.findFirst({
-    where: { id, sellerId: req.user!.id },
+    where: isAdmin ? { id } : { id, sellerId: req.user!.id },
   });
   if (!claim) throw new AppError(404, 'Klaim tidak ditemukan.');
   if (claim.status !== 'PENDING') {
@@ -131,17 +194,19 @@ export const resolveClaim = async (req: Request, res: Response) => {
     }
 
     await tx.notification.create({
-    data: {
+      data: {
         userId: claim.buyerId,
         category: 'CLAIM',
         title: `Klaim ${claim.claimCode} ${b.status === 'APPROVED' ? 'Disetujui' : 'Ditolak'}`,
         body: b.sellerNote ?? 'Penjual telah meninjau video unboxing Anda.',
         href: '/pesanan',
-    },
+      },
     });
 
     return resolved;
   });
+
+  getIO()?.emit('claim:updated', { id: updated.id, status: updated.status });
 
   res.json({ data: updated });
 };

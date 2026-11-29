@@ -3,17 +3,26 @@ import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AppError } from '../utils/appError';
 import { getIO } from '../realtime/socket';
+import { resolveStatus } from '../utils/product';
+import { triggerAuctionBid, triggerAuctionEnded } from '../realtime/pusher';
+import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
 export const listAuctions = async (req: Request, res: Response) => {
-  const sellerOnly = req.query.mine === 'true' && req.user;
+  const isMine = req.query.mine === 'true';
+  if (isMine && !req.user) {
+    throw new AppError(401, 'Silakan login terlebih dahulu.');
+  }
+
+  const where: any = isMine
+    ? { sellerId: req.user!.id }
+    : { status: { in: ['LIVE', 'SCHEDULED', 'ENDED'] } };
+
   const rows = await prisma.auction.findMany({
-    where: sellerOnly
-      ? { sellerId: req.user!.id }
-      : { status: { in: ['LIVE', 'SCHEDULED', 'ENDED'] } },
+    where,
     orderBy: [{ status: 'asc' }, { endsAt: 'asc' }],
     include: {
       product: { include: { category: true, media: true } },
-      seller: { select: { sellerProfile: { select: { businessName: true } } } },
+      seller: { select: { id: true, name: true, sellerProfile: { select: { businessName: true } } } },
       winner: { select: { id: true, name: true } },
       bids: {
         orderBy: { amount: 'desc' },
@@ -31,7 +40,7 @@ export const getAuction = async (req: Request, res: Response) => {
     where: { id },
     include: {
       product: { include: { category: true, media: true } },
-      seller: { select: { sellerProfile: { select: { businessName: true } } } },
+      seller: { select: { id: true, name: true, sellerProfile: { select: { businessName: true } } } },
       winner: { select: { id: true, name: true } },
       bids: {
         orderBy: { amount: 'desc' },
@@ -97,7 +106,12 @@ export const createAuction = async (req: Request, res: Response) => {
 
 export const placeBid = async (req: Request, res: Response) => {
   const id = z.coerce.number().int().positive().parse(req.params.id);
-  const { amount } = z.object({ amount: z.number().int().positive() }).parse(req.body);
+  const b = z
+    .object({
+      amount: z.number().int().positive(),
+      bidderName: z.string().trim().optional(),
+    })
+    .parse(req.body);
 
   const result = await prisma.$transaction(async (tx) => {
     const auction = await tx.auction.findUnique({ where: { id } });
@@ -105,8 +119,52 @@ export const placeBid = async (req: Request, res: Response) => {
     if (auction.status !== 'LIVE') {
       throw new AppError(400, 'Sesi lelang belum dimulai atau sudah berakhir.');
     }
-    if (auction.sellerId === req.user!.id) {
-      throw new AppError(403, 'Penjual tidak dapat menawar lelang miliknya sendiri.');
+
+    let bidderId = req.user?.id;
+
+    if (!bidderId) {
+      // Jika guest / belum login, cari atau buat user buyer berdasarkan nama penawar
+      const bidderName = b.bidderName || 'Pembeli';
+      let bidderUser = await tx.user.findFirst({
+        where: { name: bidderName },
+      });
+
+      if (!bidderUser) {
+        const cleanName = bidderName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'pembeli';
+        bidderUser = await tx.user.create({
+          data: {
+            name: bidderName,
+            email: `${cleanName}-${Date.now().toString().slice(-4)}@ecupfish.com`,
+            password: '$2a$10$dummyhashedpasswordforexample1234567890123456789012',
+            role: 'BUYER',
+          },
+        });
+      }
+
+      bidderId = bidderUser.id;
+    } else if (auction.sellerId === req.user?.id) {
+      if (!b.bidderName) {
+        throw new AppError(403, 'Penjual tidak dapat menawar lelang miliknya sendiri tanpa nama penawar.');
+      }
+
+      // Cari atau buat user buyer virtual untuk penawar tersebut
+      let bidderUser = await tx.user.findFirst({
+        where: { name: b.bidderName },
+      });
+
+      if (!bidderUser) {
+        const cleanName = b.bidderName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'penawar';
+        bidderUser = await tx.user.create({
+          data: {
+            name: b.bidderName,
+            email: `${cleanName}-${Date.now().toString().slice(-4)}@ecupfish.com`,
+            password: '$2a$10$dummyhashedpasswordforexample1234567890123456789012',
+            role: 'BUYER',
+          },
+        });
+      }
+
+      bidderId = bidderUser.id;
     }
 
     const now = new Date();
@@ -119,7 +177,7 @@ export const placeBid = async (req: Request, res: Response) => {
         ? auction.startPrice
         : auction.currentPrice + auction.bidIncrement;
 
-    if (amount < minBid) {
+    if (b.amount < minBid) {
       throw new AppError(
         400,
         `Penawaran minimal Rp ${minBid.toLocaleString('id-ID')}.`
@@ -134,8 +192,8 @@ export const placeBid = async (req: Request, res: Response) => {
     const bid = await tx.auctionBid.create({
       data: {
         auctionId: auction.id,
-        bidderId: req.user!.id,
-        amount,
+        bidderId,
+        amount: b.amount,
       },
       include: { bidder: { select: { id: true, name: true } } },
     });
@@ -143,8 +201,8 @@ export const placeBid = async (req: Request, res: Response) => {
     const updated = await tx.auction.update({
       where: { id: auction.id },
       data: {
-        currentPrice: amount,
-        winnerId: req.user!.id,
+        currentPrice: b.amount,
+        winnerId: bidderId,
         endsAt: nextEndsAt,
       },
     });
@@ -165,7 +223,193 @@ export const placeBid = async (req: Request, res: Response) => {
     bid: result.bid,
   });
 
+  // Trigger Pusher Channels realtime
+  triggerAuctionBid(id, {
+    auctionId: id,
+    currentPrice: result.updated.currentPrice,
+    endsAt: result.updated.endsAt,
+    bid: result.bid,
+  });
+
   res.status(201).json({ data: result });
+};
+
+export const endAuction = async (req: Request, res: Response) => {
+  const id = z.coerce.number().int().positive().parse(req.params.id);
+
+  const auction = await prisma.auction.findFirst({
+    where: { id, sellerId: req.user!.id },
+    include: {
+      product: { include: { category: true } },
+      bids: {
+        orderBy: { amount: 'desc' },
+        take: 1,
+        include: { bidder: true },
+      },
+    },
+  });
+
+  if (!auction) {
+    throw new AppError(404, 'Sesi lelang tidak ditemukan.');
+  }
+
+  if (auction.status === 'ENDED' || auction.status === 'CANCELLED') {
+    return res.json({ data: auction, message: 'Lelang sudah berakhir.' });
+  }
+
+  const highestBid = auction.bids[0];
+  const winnerId = highestBid ? highestBid.bidderId : auction.winnerId;
+
+  const updated = await prisma.$transaction(async (tx) => {
+    // 1. Update status lelang menjadi ENDED dan endsAt = sekarang
+    const ended = await tx.auction.update({
+      where: { id },
+      data: {
+        status: 'ENDED',
+        endsAt: new Date(),
+        winnerId: winnerId ?? null,
+      },
+      include: {
+        product: { include: { category: true, media: true } },
+        winner: { select: { id: true, name: true } },
+        bids: {
+          orderBy: { amount: 'desc' },
+          take: 15,
+          include: { bidder: { select: { id: true, name: true } } },
+        },
+      },
+    });
+
+    let createdOrderId: number | null = ended.orderId;
+
+    // 2. Jika ada pemenang dan belum ada order yang terbuat, buat order otomatis
+    if (winnerId && !ended.orderId) {
+      const winnerUser = await tx.user.findUnique({
+        where: { id: winnerId },
+        include: { addresses: { where: { isDefault: true }, take: 1 } },
+      });
+
+      if (winnerUser) {
+        const alamat = winnerUser.addresses[0];
+        const shippingCost = 35000;
+        const guaranteeFee = 15000;
+        const grandTotal = ended.currentPrice + shippingCost + guaranteeFee;
+
+        const order = await tx.order.create({
+          data: {
+            orderCode: `LL-${Date.now().toString().slice(-6)}`,
+            buyerId: winnerId,
+            sellerId: ended.sellerId,
+            source: 'AUCTION',
+            status: 'PENDING_PAYMENT',
+            recipientName: alamat?.recipientName ?? winnerUser.name,
+            recipientPhone: alamat?.phoneNumber ?? winnerUser.phoneNumber ?? '08123456789',
+            shippingAddress: alamat?.fullAddress ?? 'Alamat pemenang lelang',
+            subtotal: ended.currentPrice,
+            shippingCost,
+            guaranteeFee,
+            grandTotal,
+            paymentDueAt: new Date(Date.now() + 24 * 3600 * 1000),
+            items: {
+              create: {
+                productId: ended.productId,
+                productName: ended.product.name,
+                gradeLabel: ended.product.tier ?? String(ended.product.grade),
+                quantity: ended.quantity,
+                unitPrice: ended.currentPrice,
+                subtotal: ended.currentPrice,
+              },
+            },
+          },
+        });
+
+        createdOrderId = order.id;
+
+        // Tautkan order ke lelang
+        await tx.auction.update({
+          where: { id },
+          data: { orderId: order.id },
+        });
+
+        // Kurangi stok produk secara otomatis
+        const newStock = Math.max(0, ended.product.stock - ended.quantity);
+        const nextStatus = resolveStatus(
+          newStock,
+          ended.product.autoStatus,
+          ended.product.status,
+          ended.product.lowStockThreshold,
+          ended.product.strictThreshold
+        );
+        await tx.product.update({
+          where: { id: ended.productId },
+          data: {
+            stock: newStock,
+            status: nextStatus,
+          },
+        });
+
+        await maybeNotifyLowStock(
+          tx,
+          {
+            id: ended.productId,
+            sellerId: ended.sellerId,
+            name: ended.product.name,
+            stock: newStock,
+            lowStockThreshold: ended.product.lowStockThreshold,
+            status: nextStatus,
+          },
+          ended.product.status
+        );
+
+        await tx.notification.createMany({
+          data: [
+            {
+              userId: winnerId,
+              category: 'AUCTION',
+              title: `Selamat! Anda Memenangkan Lelang ${ended.product.name}`,
+              body: `Segera selesaikan pembayaran Rp ${grandTotal.toLocaleString('id-ID')} dalam 24 jam.`,
+              href: '/pesanan',
+            },
+            {
+              userId: ended.sellerId,
+              category: 'AUCTION',
+              title: `Sesi Lelang ${ended.auctionCode} Selesai`,
+              body: `Dimenangkan oleh ${winnerUser.name} seharga Rp ${ended.currentPrice.toLocaleString('id-ID')}.`,
+              href: '/lelang/sesi',
+            },
+          ],
+        });
+      }
+    }
+
+    return { ...ended, orderId: createdOrderId };
+  });
+
+  getIO()?.to(`auction:${id}`).emit('auction:ended', {
+    auctionId: id,
+    winnerId: updated.winnerId,
+    winner: updated.winner,
+    finalPrice: updated.currentPrice,
+    orderId: updated.orderId,
+  });
+  getIO()?.emit('auction:ended', {
+    auctionId: id,
+    winnerId: updated.winnerId,
+    winner: updated.winner,
+    finalPrice: updated.currentPrice,
+    orderId: updated.orderId,
+  });
+
+  // Trigger Pusher Channels realtime
+  triggerAuctionEnded(id, {
+    auctionId: id,
+    winnerId: updated.winnerId,
+    winner: updated.winner,
+    finalPrice: updated.currentPrice,
+    orderId: updated.orderId,
+  });
+
+  res.json({ data: updated, message: 'Sesi lelang berhasil diselesaikan.' });
 };
 
 export const cancelAuction = async (req: Request, res: Response) => {
@@ -183,4 +427,21 @@ export const cancelAuction = async (req: Request, res: Response) => {
     data: { status: 'CANCELLED' },
   });
   res.json({ data: updated });
+};
+
+export const deleteAuction = async (req: Request, res: Response) => {
+  const id = z.coerce.number().int().positive().parse(req.params.id);
+  const isAdmin = req.user!.role === 'ADMIN';
+
+  const auction = await prisma.auction.findFirst({
+    where: isAdmin ? { id } : { id, sellerId: req.user!.id },
+  });
+  if (!auction) throw new AppError(404, 'Sesi lelang tidak ditemukan.');
+
+  await prisma.$transaction(async (tx) => {
+    await tx.auctionBid.deleteMany({ where: { auctionId: id } });
+    await tx.auction.delete({ where: { id } });
+  });
+
+  res.json({ message: 'Sesi lelang berhasil dihapus.' });
 };
