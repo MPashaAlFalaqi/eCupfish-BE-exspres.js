@@ -4,6 +4,7 @@ import { z } from 'zod';
 import prisma from '../config/prisma';
 import { AppError } from '../utils/appError';
 import { hapusFile, simpanFile } from '../middleware/upload';
+import { createCloudinaryUploadSignature } from '../config/cloudinary';
 import { productInclude, type ProductRow, resolveStatus as resolveStatusBase, toDto } from '../utils/product';
 import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
@@ -342,4 +343,53 @@ export const setCover = async (req: Request, res: Response) => {
     prisma.productMedia.update({ where: { id: m.id }, data: { isCover: true } }),
   ]);
   res.json({ message: 'Sampul diperbarui.' });
+};
+
+export const signMediaUpload = async (_req: Request, res: Response) => {
+  res.json({ data: createCloudinaryUploadSignature('products') });
+};
+
+export const attachMediaUrls = async (req: Request, res: Response) => {
+  const id = idParam(req.params.id);
+  const p = await milikSaya(id, req.user!.id);
+
+  const body = z
+    .object({
+      media: z
+        .array(
+          z.object({
+            url: z.string().url(),
+            type: z.enum(['PHOTO', 'VIDEO']),
+          })
+        )
+        .min(1)
+        .max(6),
+    })
+    .parse(req.body);
+
+  for (const item of body.media) {
+    if (!/^https:\/\/res\.cloudinary\.com\//i.test(item.url)) {
+      throw new AppError(400, 'URL media tidak valid.');
+    }
+  }
+
+  if (p.media.length + body.media.length > 6) {
+    throw new AppError(400, 'Maksimal 6 foto atau video per produk.');
+  }
+
+  const adaSampul = p.media.some((m: { isCover: boolean }) => m.isCover);
+  const firstPhotoIdx = body.media.findIndex((m) => m.type === 'PHOTO');
+
+  await prisma.productMedia.createMany({
+    data: body.media.map((m, i) => ({
+      productId: id,
+      type: m.type,
+      url: m.url,
+      isCover: !adaSampul && i === firstPhotoIdx,
+      sortOrder: p.media.length + i,
+    })),
+  });
+
+  const baru = await milikSaya(id, req.user!.id);
+  res.status(201).json({ data: toDto(baru) });
 };

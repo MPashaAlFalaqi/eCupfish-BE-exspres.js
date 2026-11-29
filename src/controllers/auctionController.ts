@@ -211,7 +211,7 @@ export const placeBid = async (req: Request, res: Response) => {
     });
 
     return { updated, bid };
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 
   getIO()?.to(`auction:${id}`).emit('auction:bid', {
     auctionId: id,
@@ -226,8 +226,8 @@ export const placeBid = async (req: Request, res: Response) => {
     bid: result.bid,
   });
 
-  // Trigger Pusher Channels realtime
-  triggerAuctionBid(id, {
+  // Trigger Pusher Channels realtime (tunggu hingga terkirim sebelum response serverless selesai)
+  await triggerAuctionBid(id, {
     auctionId: id,
     currentPrice: result.updated.currentPrice,
     endsAt: result.updated.endsAt,
@@ -294,8 +294,8 @@ export const endAuction = async (req: Request, res: Response) => {
 
       if (winnerUser) {
         const alamat = winnerUser.addresses[0];
-        const shippingCost = 35000;
-        const guaranteeFee = 15000;
+        const shippingCost = 0;
+        const guaranteeFee = 0;
         const grandTotal = ended.currentPrice + shippingCost + guaranteeFee;
 
         const order = await tx.order.create({
@@ -386,7 +386,7 @@ export const endAuction = async (req: Request, res: Response) => {
     }
 
     return { ...ended, orderId: createdOrderId };
-  });
+  }, { timeout: 20000, maxWait: 10000 });
 
   getIO()?.to(`auction:${id}`).emit('auction:ended', {
     auctionId: id,
@@ -403,8 +403,8 @@ export const endAuction = async (req: Request, res: Response) => {
     orderId: updated.orderId,
   });
 
-  // Trigger Pusher Channels realtime
-  triggerAuctionEnded(id, {
+  // Trigger Pusher Channels realtime (tunggu agar tidak terputus di serverless)
+  await triggerAuctionEnded(id, {
     auctionId: id,
     winnerId: updated.winnerId,
     winner: updated.winner,

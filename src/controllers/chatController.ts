@@ -135,7 +135,7 @@ export const getMessages = async (req: Request, res: Response) => {
   });
 
   // Notifikasi Pusher bahwa pesan telah dibaca
-  triggerMessageRead(id, userId);
+  await triggerMessageRead(id, userId);
 
   const messages = await prisma.message.findMany({
     where: { conversationId: id },

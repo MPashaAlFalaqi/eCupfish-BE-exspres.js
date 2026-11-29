@@ -21,7 +21,9 @@ router.put('/products/:id', c.updateProduct);
 router.delete('/products/:id', c.deleteProduct);
 router.patch('/products/:id/availability', c.setAvailability);
 router.get('/products/:id/stock-logs', c.listStockLogs);
+router.post('/media/sign', c.signMediaUpload);
 router.post('/products/:id/media', uploadProduk.array('files', 6), c.uploadMedia);
+router.post('/products/:id/media-urls', c.attachMediaUrls);
 
 router.delete('/media/:mediaId', c.deleteMedia);
 router.patch('/media/:mediaId/cover', c.setCover);

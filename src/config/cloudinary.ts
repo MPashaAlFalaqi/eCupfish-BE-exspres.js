@@ -50,3 +50,34 @@ export async function deleteFromCloudinary(url: string): Promise<void> {
     // Abaikan kegagalan hapus media eksternal agar tidak mengganggu alur utama
   }
 }
+
+export interface CloudinarySignaturePayload {
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  folder: string;
+  signature: string;
+}
+
+/**
+ * Membuat signature upload langsung dari browser ke Cloudinary (melewati batas payload serverless).
+ */
+export function createCloudinaryUploadSignature(
+  folder: 'products' | 'claims' | 'avatars' = 'products'
+): CloudinarySignaturePayload | null {
+  if (!isCloudinaryEnabled) return null;
+  const cfg = cloudinary.config();
+  const cloudName = cfg.cloud_name;
+  const apiKey = cfg.api_key;
+  const apiSecret = cfg.api_secret;
+  if (!cloudName || !apiKey || !apiSecret) return null;
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const fullFolder = `ecupfish/${folder}`;
+  const signature = cloudinary.utils.api_sign_request(
+    { folder: fullFolder, timestamp },
+    apiSecret
+  );
+
+  return { cloudName, apiKey, timestamp, folder: fullFolder, signature };
+}

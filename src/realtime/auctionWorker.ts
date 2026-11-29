@@ -52,8 +52,8 @@ export async function syncAuctionStates() {
           }
 
           const alamat = a.winner.addresses[0];
-          const shippingCost = 35000;
-          const guaranteeFee = 15000;
+          const shippingCost = 0;
+          const guaranteeFee = 0;
           const grandTotal = a.currentPrice + shippingCost + guaranteeFee;
           const due = new Date(Date.now() + 24 * 3600 * 1000);
 
@@ -144,7 +144,7 @@ export async function syncAuctionStates() {
           });
 
           return order.id;
-        });
+        }, { timeout: 20000, maxWait: 10000 });
 
         io?.to(`auction:${a.id}`).emit('auction:ended', {
           auctionId: a.id,
@@ -153,7 +153,7 @@ export async function syncAuctionStates() {
           ...(createdOrderId ? { orderId: createdOrderId } : {}),
         });
 
-        triggerAuctionEnded(a.id, {
+        await triggerAuctionEnded(a.id, {
           auctionId: a.id,
           winnerId: a.winnerId,
           winner: a.winner,
