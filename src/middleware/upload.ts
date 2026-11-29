@@ -5,7 +5,9 @@ import multer from 'multer';
 import { NextFunction, Request, Response } from 'express';
 import { AppError } from '../utils/appError';
 
-export const UPLOAD_ROOT = path.join(process.cwd(), 'uploads');
+export const UPLOAD_ROOT = process.env.VERCEL
+  ? path.join('/tmp', 'uploads')
+  : path.join(process.cwd(), 'uploads');
 const PRODUK_DIR = path.join(UPLOAD_ROOT, 'products');
 fs.mkdirSync(PRODUK_DIR, { recursive: true });
 
@@ -109,7 +111,8 @@ export const handleUploadScanAi = (req: Request, res: Response, next: NextFuncti
 
 // url berbentuk /uploads/products/nama.jpg
 export function hapusFile(url: string) {
-  const lokasi = path.join(process.cwd(), url.startsWith('/') ? url.slice(1) : url);
+  const cleanRel = url.replace(/^\/+uploads\/?/i, '');
+  const lokasi = path.join(UPLOAD_ROOT, cleanRel);
   if (!lokasi.startsWith(UPLOAD_ROOT)) return;
   fs.promises.unlink(lokasi).catch(() => {});
 }

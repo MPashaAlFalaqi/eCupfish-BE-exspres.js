@@ -4,12 +4,17 @@ import { getIO } from './socket';
 import { triggerAuctionEnded } from './pusher';
 import { maybeNotifyLowStock } from '../utils/sellerNotification';
 
-export function startAuctionWorker() {
-  setInterval(async () => {
-    const now = new Date();
-    const io = getIO();
+let lastSyncAt = 0;
 
-    try {
+export async function syncAuctionStates() {
+  const nowMs = Date.now();
+  if (nowMs - lastSyncAt < 3000) return;
+  lastSyncAt = nowMs;
+
+  const now = new Date();
+  const io = getIO();
+
+  try {
       // 1. Aktifkan sesi SCHEDULED yang waktunya sudah tiba
       const toStart = await prisma.auction.findMany({
         where: { status: 'SCHEDULED', startsAt: { lte: now }, endsAt: { gt: now } },
@@ -159,5 +164,11 @@ export function startAuctionWorker() {
     } catch (err) {
       console.error('[AuctionWorker Error]', err);
     }
+}
+
+export function startAuctionWorker() {
+  void syncAuctionStates();
+  setInterval(() => {
+    void syncAuctionStates();
   }, 5000);
 }

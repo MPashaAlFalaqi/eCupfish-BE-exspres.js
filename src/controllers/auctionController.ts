@@ -6,8 +6,10 @@ import { getIO } from '../realtime/socket';
 import { resolveStatus } from '../utils/product';
 import { triggerAuctionBid, triggerAuctionEnded } from '../realtime/pusher';
 import { maybeNotifyLowStock } from '../utils/sellerNotification';
+import { syncAuctionStates } from '../realtime/auctionWorker';
 
 export const listAuctions = async (req: Request, res: Response) => {
+  await syncAuctionStates();
   const isMine = req.query.mine === 'true';
   if (isMine && !req.user) {
     throw new AppError(401, 'Silakan login terlebih dahulu.');
@@ -35,6 +37,7 @@ export const listAuctions = async (req: Request, res: Response) => {
 };
 
 export const getAuction = async (req: Request, res: Response) => {
+  await syncAuctionStates();
   const id = z.coerce.number().int().positive().parse(req.params.id);
   const row = await prisma.auction.findUnique({
     where: { id },
