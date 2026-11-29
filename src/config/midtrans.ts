@@ -1,3 +1,4 @@
+/// <reference path="../types/midtrans-client.d.ts" />
 import midtransClient from 'midtrans-client';
 import { env } from './env';
 
