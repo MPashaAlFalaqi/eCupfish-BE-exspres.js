@@ -30,6 +30,7 @@ router.post('/conversations/:id/messages', authenticate, chat.sendMessage);
 router.delete('/conversations/:conversationId/messages/:messageId', authenticate, chat.deleteMessage);
 
 // Klaim Garansi Video Unboxing
+router.post('/claims/sign-upload', authenticate, requireRole('BUYER'), claim.signClaimUpload);
 router.get('/claims', authenticate, requireRole('BUYER'), claim.listBuyerClaims);
 router.post(
   '/claims',

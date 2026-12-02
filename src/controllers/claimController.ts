@@ -5,6 +5,11 @@ import { getIO } from '../realtime/socket';
 import { AppError } from '../utils/appError';
 import { notifySellerIfEnabled } from '../utils/sellerNotification';
 import { hapusFile, simpanFile } from '../middleware/upload';
+import { createCloudinaryUploadSignature } from '../config/cloudinary';
+
+export const signClaimUpload = async (_req: Request, res: Response) => {
+  res.json({ data: createCloudinaryUploadSignature('claims') });
+};
 
 export const createClaim = async (req: Request, res: Response) => {
   const file = req.file;

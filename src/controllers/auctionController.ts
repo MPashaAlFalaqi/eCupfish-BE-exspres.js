@@ -102,6 +102,16 @@ export const createAuction = async (req: Request, res: Response) => {
       startsAt: start,
       endsAt: end,
     },
+    include: {
+      product: { include: { category: true, media: true } },
+      seller: { select: { id: true, name: true, sellerProfile: { select: { businessName: true } } } },
+      winner: { select: { id: true, name: true } },
+      bids: {
+        orderBy: { amount: 'desc' },
+        take: 15,
+        include: { bidder: { select: { id: true, name: true } } },
+      },
+    },
   });
 
   res.status(201).json({ data: auction });
