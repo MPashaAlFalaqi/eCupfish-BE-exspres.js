@@ -11,13 +11,22 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().default('http://localhost:3001'),
   GEMINI_API_KEY: z.string().trim().optional().default(''),
   GEMINI_MODEL: z.string().trim().default('gemini-2.5-flash'),
-  MIDTRANS_SERVER_KEY: z.string().min(1, 'MIDTRANS_SERVER_KEY wajib diisi di file .env'),
-  MIDTRANS_CLIENT_KEY: z.string().optional().default(''),
+  MIDTRANS_SERVER_KEY: z
+    .string()
+    .min(1, 'MIDTRANS_SERVER_KEY wajib diisi di file .env')
+    .transform((v) => v.trim().replace(/^["']|["']$/g, '')),
+  MIDTRANS_CLIENT_KEY: z
+    .string()
+    .optional()
+    .default('')
+    .transform((v) => v.trim().replace(/^["']|["']$/g, '')),
   MIDTRANS_IS_PRODUCTION: z
     .string()
     .or(z.boolean())
     .default(false)
-    .transform((v) => v === true || v === 'true'),
+    .transform((v) =>
+      typeof v === 'string' ? v.trim().replace(/^["']|["']$/g, '').toLowerCase() === 'true' : v === true
+    ),
   PUSHER_APP_ID: z.string().min(1, 'PUSHER_APP_ID wajib diisi').default(process.env.app_id || '2215132'),
   PUSHER_KEY: z.string().min(1, 'PUSHER_KEY wajib diisi').default(process.env.key || '806a72be37ea010e55cd'),
   PUSHER_SECRET: z.string().min(1, 'PUSHER_SECRET wajib diisi').default(process.env.secret || '7d2e36d444694a6e8291'),
